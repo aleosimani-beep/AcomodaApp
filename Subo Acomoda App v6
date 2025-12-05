@@ -1,0 +1,1242 @@
+/*   /index.html   200
+// Lógica principal de Acomoda App v6.1.1
+(function () {
+  const ADMIN_PIN = "999"; // PIN del administrador (no se muestra en UI)
+  const VAPID_PUBLIC_KEY = "BLUNFzKD8DL3ekvvMsE_4RmoxV810wGMh6a7ruZ-RfivwVeDXndrVoOmxf8_1rh_Gpt7cq79hrIBpuLxpcPu33Q";
+
+  const state = {
+    acomodadores: {},
+    reuniones: {},
+    calendario: {},
+    indisponibilidades: {},
+    reemplazos: {},
+    meetingDays: {},
+    meetingTimes: {},
+    notifConfig: {},
+    currentUser: null,
+    currentRole: null, // "admin" | "user"
+    currentMonthKey: null
+  };
+
+  const viewLogin = document.getElementById("view-login");
+  const viewAdmin = document.getElementById("view-coordinator");
+  const viewUser = document.getElementById("view-user");
+
+  const pinInput = document.getElementById("pin-input");
+  const btnLogin = document.getElementById("btn-login");
+  const loginError = document.getElementById("login-error");
+
+  const btnLogoutAdmin = document.getElementById("btn-logout-coord");
+  const btnLogoutUser = document.getElementById("btn-logout-user");
+
+  const tableAcomodadoresBody = document.querySelector("#table-acomodadores tbody");
+  const newNameInput = document.getElementById("new-name");
+  const newPinInput = document.getElementById("new-pin");
+  const btnAddUser = document.getElementById("btn-add-user");
+  const pinWarning = document.getElementById("pin-warning");
+
+  const reunionesContainer = document.getElementById("reuniones-container");
+  const btnAddReunion = document.getElementById("btn-add-reunion");
+
+  const monthSelect = document.getElementById("month-select");
+  const btnLoadMonth = document.getElementById("btn-load-month");
+  const calendarMessage = document.getElementById("calendar-message");
+  const calendarTableContainer = document.getElementById("calendar-table-container");
+
+  const disponibilidadResumen = document.getElementById("disponibilidad-resumen");
+
+  const reempFecha = document.getElementById("reemp-fecha");
+  const reempRol = document.getElementById("reemp-rol");
+  const reempOriginal = document.getElementById("reemp-original");
+  const reempReemplazo = document.getElementById("reemp-reemplazo");
+  const btnAddReemplazo = document.getElementById("btn-add-reemplazo");
+  const reemplazosLista = document.getElementById("reemplazos-lista");
+
+  const userTitle = document.getElementById("user-title");
+  const userAssignments = document.getElementById("user-assignments");
+  const userNoDate = document.getElementById("user-no-date");
+  const btnAddIndispo = document.getElementById("btn-add-indispo");
+  const userIndispoMsg = document.getElementById("user-indispo-msg");
+  const userIndispoList = document.getElementById("user-indispo-list");
+
+  const notifDia = document.getElementById("notif-dia");
+  const notifHora = document.getElementById("notif-hora");
+  const btnSaveNotif = document.getElementById("btn-save-notif");
+  const notifMsg = document.getElementById("notif-msg");
+
+  const pushStatusText = document.getElementById("push-status-text");
+  const btnEnablePush = document.getElementById("btn-enable-push");
+
+  function showView(view) {
+    viewLogin.classList.add("hidden");
+    viewAdmin.classList.add("hidden");
+    viewUser.classList.add("hidden");
+    if (view === "login") viewLogin.classList.remove("hidden");
+    if (view === "admin") viewAdmin.classList.remove("hidden");
+    if (view === "user") viewUser.classList.remove("hidden");
+  }
+
+  function switchTab(btn) {
+    const root = btn.closest(".card");
+    const tabs = root.querySelectorAll(".tab-button");
+    const panels = root.querySelectorAll(".tab-panel");
+    tabs.forEach(b => {
+      if (b === btn) b.classList.add("active");
+      else b.classList.remove("active");
+    });
+    panels.forEach(panel => {
+      if (panel.id === btn.dataset.tab) panel.classList.remove("hidden");
+      else panel.classList.add("hidden");
+    });
+  }
+
+  document.querySelectorAll("#view-coordinator .tab-button").forEach(btn => {
+    btn.addEventListener("click", () => switchTab(btn));
+  });
+
+  document.querySelectorAll("#view-user .tab-button").forEach(btn => {
+    btn.addEventListener("click", () => switchTab(btn));
+  });
+
+  function setupFirebaseListeners() {
+    db.ref("acomoda/acomodadores").on("value", snap => {
+      state.acomodadores = snap.val() || {};
+      renderAcomodadoresTable();
+      renderReemplazosSelectors();
+      renderCalendarTable();
+      renderUserAssignments();
+      renderUserIndisponibilidades();
+    });
+
+    db.ref("acomoda/reuniones").on("value", snap => {
+      state.reuniones = snap.val() || {};
+      renderReuniones();
+    });
+
+    db.ref("acomoda/calendario").on("value", snap => {
+      state.calendario = snap.val() || {};
+      renderCalendarTable();
+      renderUserAssignments();
+    });
+
+    db.ref("acomoda/indisponibilidades").on("value", snap => {
+      state.indisponibilidades = snap.val() || {};
+      renderDisponibilidadResumen();
+      renderUserIndisponibilidades();
+      renderCalendarTable();
+    });
+
+    db.ref("acomoda/reemplazos").on("value", snap => {
+      state.reemplazos = snap.val() || {};
+      renderReemplazos();
+      renderUserAssignments();
+      renderCalendarTable();
+    });
+
+    db.ref("acomoda/currentMonthKey").on("value", snap => {
+      const val = snap.val();
+      if (val) {
+        state.currentMonthKey = val;
+        if (!monthSelect.value) monthSelect.value = val;
+        renderCalendarTable();
+      }
+    });
+
+    db.ref("acomoda/meetingDays").on("value", snap => {
+      state.meetingDays = snap.val() || {};
+    });
+
+    db.ref("acomoda/meetingTimes").on("value", snap => {
+      state.meetingTimes = snap.val() || {};
+    });
+
+    db.ref("acomoda/notificacionesConfig").on("value", snap => {
+      state.notifConfig = snap.val() || {};
+      applyNotifConfigToUI();
+    });
+  }
+
+  function renderAcomodadoresTable() {
+    tableAcomodadoresBody.innerHTML = "";
+    pinWarning.textContent = "";
+
+    const ids = Object.keys(state.acomodadores || {});
+    ids.sort();
+    const pinCount = {};
+
+    ids.forEach(id => {
+      const ac = state.acomodadores[id];
+      if (!ac) return;
+      const p = (ac.pin || "").trim();
+      if (!p) return;
+      pinCount[p] = (pinCount[p] || 0) + 1;
+    });
+
+    const repeatedPins = Object.keys(pinCount).filter(pin => pinCount[pin] > 1);
+    if (repeatedPins.length) {
+      pinWarning.textContent = "Atención: hay PINs repetidos: " + repeatedPins.join(", ");
+    }
+
+    ids.forEach(id => {
+      const ac = state.acomodadores[id];
+      const tr = document.createElement("tr");
+
+      const tdNombre = document.createElement("td");
+      const inputNombre = document.createElement("input");
+      inputNombre.value = ac.nombre || "";
+      inputNombre.addEventListener("change", () => {
+        db.ref("acomoda/acomodadores/" + id + "/nombre").set(inputNombre.value.trim());
+      });
+      tdNombre.appendChild(inputNombre);
+
+      const tdPin = document.createElement("td");
+      const inputPin = document.createElement("input");
+      inputPin.value = ac.pin || "";
+      inputPin.addEventListener("change", () => {
+        db.ref("acomoda/acomodadores/" + id + "/pin").set(inputPin.value.trim());
+      });
+      tdPin.appendChild(inputPin);
+
+      const tdActivo = document.createElement("td");
+      const chk = document.createElement("input");
+      chk.type = "checkbox";
+      chk.checked = ac.activo !== false;
+      chk.addEventListener("change", () => {
+        db.ref("acomoda/acomodadores/" + id + "/activo").set(chk.checked);
+      });
+      tdActivo.appendChild(chk);
+
+      const tdAcciones = document.createElement("td");
+      const btnDel = document.createElement("button");
+      btnDel.textContent = "Borrar";
+      btnDel.className = "small secondary";
+      btnDel.addEventListener("click", () => {
+        db.ref("acomoda/acomodadores/" + id).remove();
+        db.ref("acomoda/indisponibilidades/" + id).remove();
+      });
+      tdAcciones.appendChild(btnDel);
+
+      tr.appendChild(tdNombre);
+      tr.appendChild(tdPin);
+      tr.appendChild(tdActivo);
+      tr.appendChild(tdAcciones);
+      tableAcomodadoresBody.appendChild(tr);
+    });
+  }
+
+  function renderReuniones() {
+    reunionesContainer.innerHTML = "";
+    const ids = Object.keys(state.reuniones || {});
+    ids.sort();
+    ids.forEach(id => {
+      const r = state.reuniones[id];
+      const row = document.createElement("div");
+      row.className = "form-inline";
+
+      const inDia = document.createElement("input");
+      inDia.value = r.dia || "";
+      inDia.addEventListener("change", () => {
+        db.ref("acomoda/reuniones/" + id + "/dia").set(inDia.value.trim());
+      });
+
+      const inHora = document.createElement("input");
+      inHora.value = r.hora || "";
+      inHora.addEventListener("change", () => {
+        db.ref("acomoda/reuniones/" + id + "/hora").set(inHora.value.trim());
+      });
+
+      const btnDel = document.createElement("button");
+      btnDel.textContent = "X";
+      btnDel.className = "small secondary";
+      btnDel.addEventListener("click", () => {
+        db.ref("acomoda/reuniones/" + id).remove();
+      });
+
+      row.appendChild(inDia);
+      row.appendChild(inHora);
+      row.appendChild(btnDel);
+      reunionesContainer.appendChild(row);
+    });
+  }
+
+  function getCurrentMonthKey() {
+    if (monthSelect.value) return monthSelect.value;
+    const now = new Date();
+    return now.toISOString().slice(0, 7);
+  }
+
+  function generateDatesForMonth(monthKey) {
+    const [year, month] = (monthKey || "").split("-").map(n => parseInt(n, 10));
+    if (!year || !month) return [];
+    const dates = [];
+
+    const first = new Date(year, month - 1, 1);
+    const last = new Date(year, month, 0);
+
+    const reuniones = Object.values(state.reuniones || {});
+    if (!reuniones.length) return [];
+
+    for (let d = new Date(first); d <= last; d.setDate(d.getDate() + 1)) {
+      const dow = d.getDay();
+      reuniones.forEach(r => {
+        const diaLower = (r.dia || "").toLowerCase();
+        const mapDia = {
+          "domingo": 0, "lunes": 1, "martes": 2, "miércoles": 3, "miercoles": 3,
+          "jueves": 4, "viernes": 5, "sábado": 6, "sabado": 6
+        };
+        const targetDow = mapDia[diaLower];
+        if (targetDow === dow) {
+          const fechaISO = d.toISOString().slice(0, 10);
+          dates.push({ fecha: fechaISO, hora: r.hora || "" });
+        }
+      });
+    }
+    dates.sort((a, b) => a.fecha.localeCompare(b.fecha));
+    return dates;
+  }
+
+  function renderCalendarTable() {
+    const monthKey = getCurrentMonthKey();
+    if (!monthKey) return;
+    const fechas = generateDatesForMonth(monthKey);
+    const acomIds = Object.keys(state.acomodadores || {}).filter(id => state.acomodadores[id].activo !== false);
+
+    if (!fechas.length) {
+      calendarTableContainer.innerHTML = "<p>No hay reuniones configuradas para este mes.</p>";
+      return;
+    }
+
+    const table = document.createElement("table");
+    const thead = document.createElement("thead");
+    const trHead = document.createElement("tr");
+    ["Fecha", "Entrada", "Auditorio", "Apoyo"].forEach(h => {
+      const th = document.createElement("th");
+      th.textContent = h;
+      trHead.appendChild(th);
+    });
+    thead.appendChild(trHead);
+    table.appendChild(thead);
+
+    const tbody = document.createElement("tbody");
+    const monthData = (state.calendario && state.calendario[monthKey]) || {};
+
+    fechas.forEach(obj => {
+      const tr = document.createElement("tr");
+      const tdFecha = document.createElement("td");
+      const d = new Date(obj.fecha + "T00:00:00");
+      tdFecha.textContent = d.toLocaleDateString("es-AR", { weekday: "short", day: "2-digit", month: "2-digit" }) + " · " + (obj.hora || "");
+      tr.appendChild(tdFecha);
+
+      ["entrada", "auditorio", "apoyo"].forEach(rol => {
+        const tdRol = document.createElement("td");
+        const sel = document.createElement("select");
+
+        const optEmpty = document.createElement("option");
+        optEmpty.value = "";
+        optEmpty.textContent = "—";
+        sel.appendChild(optEmpty);
+
+        acomIds.forEach(id => {
+          const ac = state.acomodadores[id];
+          const opt = document.createElement("option");
+          opt.value = id;
+          opt.textContent = ac.nombre || ("#" + id);
+          sel.appendChild(opt);
+        });
+
+        const dayInfo = monthData[obj.fecha] || {};
+        const acomIdAsignado = dayInfo[rol];
+        if (acomIdAsignado && acomIds.includes(String(acomIdAsignado))) sel.value = acomIdAsignado;
+
+        sel.addEventListener("change", () => {
+          const v = sel.value || null;
+          const ref = db.ref("acomoda/calendario/" + monthKey + "/" + obj.fecha + "/" + rol);
+          if (v) ref.set(v);
+          else ref.remove();
+        });
+
+        tdRol.appendChild(sel);
+        tr.appendChild(tdRol);
+      });
+
+      tbody.appendChild(tr);
+    });
+
+    table.appendChild(tbody);
+    calendarTableContainer.innerHTML = "";
+    calendarTableContainer.appendChild(table);
+  }
+
+  function renderDisponibilidadResumen() {
+    disponibilidadResumen.innerHTML = "";
+    const indis = state.indisponibilidades || {};
+    const fechasMap = {};
+
+    Object.keys(indis).forEach(acomId => {
+      const dias = indis[acomId] || {};
+      Object.keys(dias).forEach(fecha => {
+        if (!fechasMap[fecha]) fechasMap[fecha] = [];
+        fechasMap[fecha].push(acomId);
+      });
+    });
+
+    const fechas = Object.keys(fechasMap);
+    if (!fechas.length) {
+      disponibilidadResumen.innerHTML = "<p>No hay fechas marcadas todavía.</p>";
+      return;
+    }
+    fechas.sort();
+    fechas.forEach(fecha => {
+      const cont = document.createElement("div");
+      cont.className = "calendar-day";
+      const d = new Date(fecha + "T00:00:00");
+      const title = document.createElement("strong");
+      title.textContent = d.toLocaleDateString("es-AR", { weekday: "short", day: "2-digit", month: "2-digit" });
+      cont.appendChild(title);
+
+      fechasMap[fecha].forEach(acomId => {
+        const ac = state.acomodadores[acomId];
+        const row = document.createElement("div");
+        row.className = "assignment-row";
+        row.textContent = ac ? ac.nombre : ("#" + acomId);
+        cont.appendChild(row);
+      });
+
+      disponibilidadResumen.appendChild(cont);
+    });
+  }
+
+  function renderReemplazosSelectors() {
+    [reempOriginal, reempReemplazo].forEach(sel => {
+      sel.innerHTML = "";
+      const acomIds = Object.keys(state.acomodadores || {}).filter(id => state.acomodadores[id].activo !== false);
+      acomIds.forEach(id => {
+        const ac = state.acomodadores[id];
+        const opt = document.createElement("option");
+        opt.value = id;
+        opt.textContent = ac.nombre || ("#" + id);
+        sel.appendChild(opt);
+      });
+    });
+  }
+
+  function renderReemplazos() {
+    reemplazosLista.innerHTML = "";
+    const reps = state.reemplazos || {};
+    const fechas = Object.keys(reps);
+    if (!fechas.length) {
+      reemplazosLista.innerHTML = "<p>No hay reemplazos registrados.</p>";
+      return;
+    }
+    fechas.sort();
+    fechas.forEach(fecha => {
+      const obj = reps[fecha] || {};
+      const roles = Object.keys(obj);
+      if (!roles.length) return;
+      const d = new Date(fecha + "T00:00:00");
+      const cont = document.createElement("div");
+      cont.className = "calendar-day";
+      const title = document.createElement("strong");
+      title.textContent = d.toLocaleDateString("es-AR", { weekday: "short", day: "2-digit", month: "2-digit" });
+      cont.appendChild(title);
+
+      roles.forEach(rol => {
+        const acomId = obj[rol];
+        const ac = state.acomodadores[acomId];
+        const row = document.createElement("div");
+        row.className = "assignment-row";
+        const rolTexto = rol === "entrada" ? "Entrada" : rol === "auditorio" ? "Auditorio" : "Apoyo";
+        row.textContent = rolTexto + ": " + (ac ? ac.nombre : ("#" + acomId));
+        cont.appendChild(row);
+      });
+
+      reemplazosLista.appendChild(cont);
+    });
+  }
+
+  function renderUserAssignments() {
+    userAssignments.innerHTML = "";
+    if (state.currentRole !== "user" || !state.currentUser) return;
+    const uid = state.currentUser.id;
+    const monthKey = getCurrentMonthKey();
+    const monthData = (state.calendario && state.calendario[monthKey]) || {};
+    const fechas = Object.keys(monthData);
+    if (!fechas.length) {
+      userAssignments.innerHTML = "<p>Todavía no hay calendario para este mes.</p>";
+      return;
+    }
+    fechas.sort();
+    let count = 0;
+    fechas.forEach(fecha => {
+      const dayInfo = monthData[fecha] || {};
+      ["entrada", "auditorio", "apoyo"].forEach(rol => {
+        let acomId = dayInfo[rol];
+        const repForDay = (state.reemplazos && state.reemplazos[fecha]) || {};
+        if (repForDay[rol]) acomId = repForDay[rol];
+        if (acomId === uid) {
+          count++;
+          const cont = document.createElement("div");
+          cont.className = "calendar-day";
+          const d = new Date(fecha + "T00:00:00");
+          const title = document.createElement("strong");
+          title.textContent = d.toLocaleDateString("es-AR", { weekday: "short", day: "2-digit", month: "2-digit" });
+          const detalle = document.createElement("div");
+          detalle.className = "assignment-row";
+          const rolTexto = rol === "entrada" ? "Entrada" : rol === "auditorio" ? "Auditorio" : "Acomodador de Apoyo";
+          detalle.textContent = "Rol: " + rolTexto;
+          cont.appendChild(title);
+          cont.appendChild(detalle);
+          userAssignments.appendChild(cont);
+        }
+      });
+    });
+    if (!count) {
+      userAssignments.innerHTML = "<p>No tenés asignaciones para este mes.</p>";
+    }
+  }
+
+  function renderUserIndisponibilidades() {
+    userIndispoList.innerHTML = "";
+    if (state.currentRole !== "user" || !state.currentUser) return;
+    const uid = state.currentUser.id;
+    const mis = (state.indisponibilidades && state.indisponibilidades[uid]) || {};
+    const fechas = Object.keys(mis);
+    if (!fechas.length) {
+      userIndispoList.innerHTML = "<p>No marcaste fechas todavía.</p>";
+      return;
+    }
+    fechas.sort();
+    fechas.forEach(fecha => {
+      const cont = document.createElement("div");
+      cont.className = "calendar-day";
+      const d = new Date(fecha + "T00:00:00");
+      const title = document.createElement("strong");
+      title.textContent = d.toLocaleDateString("es-AR", { weekday: "short", day: "2-digit", month: "2-digit" });
+      const btnDel = document.createElement("button");
+      btnDel.textContent = "Quitar";
+      btnDel.className = "small secondary";
+      btnDel.style.marginLeft = "8px";
+      btnDel.addEventListener("click", () => {
+        db.ref("acomoda/indisponibilidades/" + uid + "/" + fecha).remove();
+      });
+      title.appendChild(btnDel);
+      cont.appendChild(title);
+      userIndispoList.appendChild(cont);
+    });
+  }
+
+  function applyNotifConfigToUI() {
+    if (!notifDia || !notifHora) return;
+    const cfg = state.notifConfig || {};
+    if (typeof cfg.diaAviso === "number" || typeof cfg.diaAviso === "string") {
+      notifDia.value = String(cfg.diaAviso);
+    }
+    if (cfg.horaAviso) {
+      notifHora.value = cfg.horaAviso;
+    }
+  }
+
+  function handleLogin() {
+    const pin = (pinInput.value || "").trim();
+    loginError.textContent = "";
+    if (!pin) {
+      loginError.textContent = "Ingresá un PIN.";
+      return;
+    }
+
+    if (pin === ADMIN_PIN) {
+      state.currentUser = null;
+      state.currentRole = "admin";
+      showView("admin");
+      return;
+    }
+
+    const matches = [];
+    Object.keys(state.acomodadores || {}).forEach(id => {
+      const ac = state.acomodadores[id];
+      if (!ac || ac.activo === false) return;
+      if ((ac.pin || "").trim() === pin) matches.push({ id, ...ac });
+    });
+
+    if (!matches.length) {
+      loginError.textContent = "PIN no encontrado o inactivo. Verificá el número o consultá al administrador.";
+      return;
+    }
+
+    if (matches.length === 1) {
+      state.currentUser = matches[0];
+      state.currentRole = "user";
+      userTitle.textContent = "Mis asignaciones - " + (matches[0].nombre || "");
+      showView("user");
+      renderUserAssignments();
+      renderUserIndisponibilidades();
+    } else {
+      const nombres = matches.map(m => m.nombre || ("#" + m.id)).join(", ");
+      const elegido = prompt("Hay más de un acomodador con este PIN. Escribí tu nombre exacto. Opciones: " + nombres);
+      const finalUser = matches.find(m => (m.nombre || "").toLowerCase() === (elegido || "").toLowerCase());
+      if (!finalUser) {
+        loginError.textContent = "No se pudo confirmar quién sos. Intentá de nuevo.";
+        return;
+      }
+      state.currentUser = finalUser;
+      state.currentRole = "user";
+      userTitle.textContent = "Mis asignaciones - " + (finalUser.nombre || "");
+      showView("user");
+      renderUserAssignments();
+      renderUserIndisponibilidades();
+    }
+  }
+
+  function logout() {
+    state.currentUser = null;
+    state.currentRole = null;
+    pinInput.value = "";
+    loginError.textContent = "";
+    showView("login");
+  }
+
+  btnLogin.addEventListener("click", handleLogin);
+  pinInput.addEventListener("keyup", (e) => {
+    if (e.key === "Enter") handleLogin();
+  });
+
+  btnLogoutAdmin.addEventListener("click", logout);
+  btnLogoutUser.addEventListener("click", logout);
+
+  btnAddUser.addEventListener("click", () => {
+    const name = (newNameInput.value || "").trim();
+    const pin = (newPinInput.value || "").trim();
+    if (!name || !pin) return;
+    const ref = db.ref("acomoda/acomodadores").push();
+    ref.set({ nombre: name, pin: pin, activo: true });
+    newNameInput.value = "";
+    newPinInput.value = "";
+  });
+
+  btnAddReunion.addEventListener("click", () => {
+    const ref = db.ref("acomoda/reuniones").push();
+    ref.set({ dia: "Miércoles", hora: "19:00" });
+  });
+
+  btnLoadMonth.addEventListener("click", () => {
+    const monthKey = getCurrentMonthKey();
+    if (!monthKey) return;
+    db.ref("acomoda/currentMonthKey").set(monthKey);
+    const existing = state.calendario && state.calendario[monthKey];
+    if (!existing) {
+      const fechas = generateDatesForMonth(monthKey);
+      const updates = {};
+      fechas.forEach(obj => {
+        updates[obj.fecha] = { entrada: null, auditorio: null, apoyo: null };
+      });
+      db.ref("acomoda/calendario/" + monthKey).update(updates);
+      calendarMessage.textContent = "Mes generado con fechas base. Ahora asigná los roles.";
+    } else {
+      calendarMessage.textContent = "Mes cargado. Podés ajustar las asignaciones.";
+    }
+    renderCalendarTable();
+  });
+
+  btnAddIndispo.addEventListener("click", () => {
+    if (state.currentRole !== "user" || !state.currentUser) return;
+    const fecha = (userNoDate.value || "").trim();
+    if (!fecha) return;
+    const uid = state.currentUser.id;
+    db.ref("acomoda/indisponibilidades/" + uid + "/" + fecha).set(true);
+    userNoDate.value = "";
+    userIndispoMsg.textContent = "Fecha agregada.";
+    setTimeout(() => userIndispoMsg.textContent = "", 2000);
+  });
+
+  btnAddReemplazo.addEventListener("click", () => {
+    const fecha = (reempFecha.value || "").trim();
+    const rol = (reempRol.value || "").trim();
+    const origId = reempOriginal.value;
+    const repId = reempReemplazo.value;
+    if (!fecha || !rol || !origId || !repId || origId === repId) return;
+    db.ref("acomoda/reemplazos/" + fecha + "/" + rol).set(repId);
+  });
+
+  if (btnSaveNotif) {
+    btnSaveNotif.addEventListener("click", () => {
+      const dia = parseInt(notifDia.value, 10);
+      const hora = (notifHora.value || "08:00").slice(0, 5);
+      db.ref("acomoda/notificacionesConfig").set({
+        diaAviso: dia,
+        horaAviso: hora
+      });
+      notifMsg.textContent = "Configuración guardada.";
+      setTimeout(() => { notifMsg.textContent = ""; }, 2000);
+    });
+  }
+
+  function updatePushStatus(text) {
+    if (pushStatusText) pushStatusText.textContent = text;
+  }
+
+  function initPush() {
+    if (!("Notification" in window) || !messaging) {
+      updatePushStatus("No disponible en este navegador.");
+      if (btnEnablePush) btnEnablePush.style.display = "none";
+      return;
+    }
+    if (Notification.permission === "granted") {
+      updatePushStatus("Activadas en este dispositivo.");
+    } else if (Notification.permission === "denied") {
+      updatePushStatus("Bloqueadas en el navegador.");
+    } else {
+      updatePushStatus("No activadas todavía.");
+    }
+  }
+
+  async function requestPushPermission() {
+    if (!messaging) return;
+    try {
+      const perm = await Notification.requestPermission();
+      if (perm !== "granted") {
+        updatePushStatus("Permiso denegado.");
+        return;
+      }
+      const token = await messaging.getToken({ vapidKey: VAPID_PUBLIC_KEY });
+      if (token) {
+        const ref = db.ref("acomoda/tokens").push();
+        ref.set({ token, createdAt: new Date().toISOString() });
+        updatePushStatus("Notificaciones activadas.");
+      } else {
+        updatePushStatus("No se pudo obtener token.");
+      }
+    } catch (e) {
+      console.error(e);
+      updatePushStatus("Error al activar notificaciones.");
+    }
+  }
+
+  if (btnEnablePush) {
+    btnEnablePush.addEventListener("click", requestPushPermission);
+  }
+
+  showView("login");
+  setupFirebaseListeners();
+  initPush();
+})();
+
+// Firebase config for Acomoda App v6.1.1 (proporcionado por Dario)
+var firebaseConfig = {
+  apiKey: "AIzaSyBD85G-y0t18vUFo5iO9n0YaY2fooH2lwg",
+  authDomain: "acomoda-app.firebaseapp.com",
+  databaseURL: "https://acomoda-app-default-rtdb.firebaseio.com",
+  projectId: "acomoda-app",
+  storageBucket: "acomoda-app.firebasestorage.app",
+  messagingSenderId: "651165325280",
+  appId: "1:651165325280:web:3a259151aa79f69e5dbd85"
+};
+firebase.initializeApp(firebaseConfig);
+const db = firebase.database();
+let messaging = null;
+try { messaging = firebase.messaging(); } catch (e) { console.warn("Firebase Messaging no disponible:", e); }
+
+// Service Worker para Firebase Cloud Messaging (Acomoda App v6.1.1)
+importScripts('https://www.gstatic.com/firebasejs/9.23.0/firebase-app-compat.js');
+importScripts('https://www.gstatic.com/firebasejs/9.23.0/firebase-messaging-compat.js');
+
+firebase.initializeApp({
+  apiKey: "AIzaSyBD85G-y0t18vUFo5iO9n0YaY2fooH2lwg",
+  authDomain: "acomoda-app.firebaseapp.com",
+  databaseURL: "https://acomoda-app-default-rtdb.firebaseio.com",
+  projectId: "acomoda-app",
+  storageBucket: "acomoda-app.firebasestorage.app",
+  messagingSenderId: "651165325280",
+  appId: "1:651165325280:web:3a259151aa79f69e5dbd85"
+});
+
+const messaging = firebase.messaging();
+
+messaging.onBackgroundMessage(function(payload) {
+  const notificationTitle = (payload.notification && payload.notification.title) || "Acomoda App";
+  const notificationOptions = {
+    body: (payload.notification && payload.notification.body) || "Tienes una nueva notificación.",
+    icon: (payload.notification && payload.notification.icon) || "/icon-192.png"
+  };
+  self.registration.showNotification(notificationTitle, notificationOptions);
+});
+
+<!DOCTYPE html>
+<html lang="es">
+<head>
+  <meta charset="UTF-8" />
+  <title>Acomoda App v6.1.1</title>
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+
+  <!-- Firebase compat SDKs -->
+  <script src="https://www.gstatic.com/firebasejs/9.23.0/firebase-app-compat.js"></script>
+  <script src="https://www.gstatic.com/firebasejs/9.23.0/firebase-database-compat.js"></script>
+  <script src="https://www.gstatic.com/firebasejs/9.23.0/firebase-messaging-compat.js"></script>
+
+  <link rel="stylesheet" href="styles.css" />
+</head>
+<body>
+  <div class="app-container">
+    <header class="app-header">
+      <h1>Acomoda App</h1>
+      <p class="subtitle">Versión 6.1.1 · Estilo JW Library · Firebase sincronizado</p>
+    </header>
+
+    <!-- LOGIN -->
+    <main id="view-login">
+      <section class="card card-login">
+        <h2>Ingreso</h2>
+        <p class="hint">Ingresá tu PIN para acceder como acomodador o administrador.</p>
+        <label for="pin-input">PIN</label>
+        <input type="password" id="pin-input" placeholder="PIN" />
+        <button id="btn-login" class="btn-primary">Entrar</button>
+        <p id="login-error" class="error-message"></p>
+        <div class="info-box">
+          <p>Si no tenés PIN, pedíselo al administrador.</p>
+        </div>
+        <div class="info-box" id="push-status-box">
+          <p><strong>Notificaciones:</strong> <span id="push-status-text">Comprobando...</span></p>
+          <button id="btn-enable-push" class="small secondary">Activar notificaciones en este dispositivo</button>
+        </div>
+      </section>
+    </main>
+
+    <!-- PANEL ADMINISTRADOR -->
+    <main id="view-coordinator" class="hidden">
+      <section class="card">
+        <div class="card-header">
+          <div>
+            <h2>Panel del administrador · v6.1.1</h2>
+            <p class="hint">Gestión de acomodadores, reuniones, calendario, reemplazos, disponibilidad y notificaciones.</p>
+          </div>
+          <button id="btn-logout-coord" class="secondary small">Cerrar sesión</button>
+        </div>
+
+        <div class="tabs">
+          <button class="tab-button active" data-tab="tab-acomodadores">Acomodadores</button>
+          <button class="tab-button" data-tab="tab-reuniones">Reuniones</button>
+          <button class="tab-button" data-tab="tab-calendario">Calendario</button>
+          <button class="tab-button" data-tab="tab-disponibilidad">Disponibilidad</button>
+          <button class="tab-button" data-tab="tab-reemplazos">Reemplazos</button>
+          <button class="tab-button" data-tab="tab-notificaciones">Notificaciones</button>
+        </div>
+
+        <div class="card-body">
+          <!-- TAB ACOMODADORES -->
+          <section id="tab-acomodadores" class="tab-panel active">
+            <h3>Acomodadores y PINs</h3>
+            <p class="hint">
+              El administrador agrega y gestiona los acomodadores. Si cargas un PIN repetido, la app te va a avisar.
+            </p>
+            <table id="table-acomodadores">
+              <thead>
+                <tr>
+                  <th>Nombre</th>
+                  <th>PIN</th>
+                  <th>Activo</th>
+                  <th>Acciones</th>
+                </tr>
+              </thead>
+              <tbody></tbody>
+            </table>
+            <div class="form-inline">
+              <input id="new-name" placeholder="Nombre" />
+              <input id="new-pin" placeholder="PIN" />
+              <button id="btn-add-user" class="btn-primary small">Agregar</button>
+            </div>
+            <p id="pin-warning" class="error-message"></p>
+          </section>
+
+          <!-- TAB REUNIONES -->
+          <section id="tab-reuniones" class="tab-panel hidden">
+            <h3>Días y horarios de reuniones</h3>
+            <p class="hint">
+              Configuración global sincronizada. Estos datos se usan para proponer las fechas del calendario.
+            </p>
+            <div id="reuniones-container"></div>
+            <button id="btn-add-reunion" class="secondary small">Agregar día de reunión</button>
+          </section>
+
+          <!-- TAB CALENDARIO -->
+          <section id="tab-calendario" class="tab-panel hidden">
+            <h3>Calendario v6.1.1</h3>
+            <p class="hint">
+              Seleccioná el mes, generá las fechas y asigná manualmente los roles:
+              <strong>Entrada</strong>, <strong>Auditorio</strong> y <strong>Acomodador de Apoyo</strong>.
+            </p>
+            <label for="month-select">Mes</label>
+            <input type="month" id="month-select" />
+            <button id="btn-load-month" class="secondary small">Cargar / generar mes</button>
+            <p id="calendar-message" class="success-message"></p>
+            <div id="calendar-table-container"></div>
+          </section>
+
+          <!-- TAB DISPONIBILIDAD -->
+          <section id="tab-disponibilidad" class="tab-panel hidden">
+            <h3>Disponibilidad (No estaré disponible)</h3>
+            <p class="hint">
+              Aquí ves las fechas en las que los acomodadores marcaron que no pueden estar. No bloquea, pero sirve de guía.
+            </p>
+            <div id="disponibilidad-resumen"></div>
+          </section>
+
+          <!-- TAB REEMPLAZOS -->
+          <section id="tab-reemplazos" class="tab-panel hidden">
+            <h3>Reemplazos</h3>
+            <p class="hint">
+              Registrá si un acomodador es reemplazado por otro en una fecha y rol específicos.
+            </p>
+            <div class="form-inline">
+              <input type="date" id="reemp-fecha" />
+              <select id="reemp-rol">
+                <option value="entrada">Entrada</option>
+                <option value="auditorio">Auditorio</option>
+                <option value="apoyo">Apoyo</option>
+              </select>
+              <select id="reemp-original"></select>
+              <select id="reemp-reemplazo"></select>
+              <button id="btn-add-reemplazo" class="secondary small">Agregar reemplazo</button>
+            </div>
+            <div id="reemplazos-lista" class="mt-1"></div>
+          </section>
+
+          <!-- TAB NOTIFICACIONES -->
+          <section id="tab-notificaciones" class="tab-panel hidden">
+            <h3>Notificaciones de asignaciones</h3>
+            <p class="hint">
+              Configurá cuándo se deben enviar las notificaciones. Esta configuración se guarda en Firebase y puede usarse
+              como referencia al enviar mensajes desde el backend o la consola de Firebase.
+            </p>
+            <div class="form-inline">
+              <div class="field-group">
+                <label for="notif-dia">Día del aviso</label>
+                <select id="notif-dia">
+                  <option value="0">El mismo día</option>
+                  <option value="-1">1 día antes</option>
+                  <option value="-2">2 días antes</option>
+                </select>
+              </div>
+              <div class="field-group">
+                <label for="notif-hora">Hora del aviso</label>
+                <input type="time" id="notif-hora" value="08:00" />
+              </div>
+            </div>
+            <button id="btn-save-notif" class="btn-primary small">Guardar configuración</button>
+            <p id="notif-msg" class="success-message"></p>
+            <div class="info-box mt-1">
+              <p>
+                Las notificaciones se envían usando Firebase Cloud Messaging. Esta app registra los dispositivos,
+                y la configuración guardada aquí sirve como guía para el envío desde el backend o la consola de Firebase.
+              </p>
+            </div>
+          </section>
+        </div>
+      </section>
+    </main>
+
+    <!-- PANEL USUARIO -->
+    <main id="view-user" class="hidden">
+      <section class="card">
+        <div class="card-header">
+          <div>
+            <h2 id="user-title">Mis asignaciones</h2>
+            <p class="hint">Acomoda App v6.1.1</p>
+          </div>
+          <button id="btn-logout-user" class="secondary small">Cerrar sesión</button>
+        </div>
+        <div class="card-body">
+          <div class="tabs">
+            <button class="tab-button active" data-tab="tab-user-asignaciones">Asignaciones</button>
+            <button class="tab-button" data-tab="tab-user-disponibilidad">No estaré disponible</button>
+          </div>
+
+          <!-- TAB USUARIO ASIGNACIONES -->
+          <section id="tab-user-asignaciones" class="tab-panel active">
+            <p class="hint">Tus próximas asignaciones según el calendario, con reemplazos aplicados.</p>
+            <div id="user-assignments"></div>
+          </section>
+
+          <!-- TAB USUARIO DISPONIBILIDAD -->
+          <section id="tab-user-disponibilidad" class="tab-panel hidden">
+            <p class="hint">
+              Marcá días en los que no podés estar disponible. El administrador verá esta información al asignar.
+            </p>
+            <label for="user-no-date">Fecha</label>
+            <input type="date" id="user-no-date" />
+            <button id="btn-add-indispo" class="btn-primary small">Agregar fecha de no disponibilidad</button>
+            <p id="user-indispo-msg" class="success-message"></p>
+            <h3>Mis fechas marcadas</h3>
+            <div id="user-indispo-list"></div>
+          </section>
+        </div>
+      </section>
+    </main>
+
+    <footer class="app-footer">
+      <p>Acomoda App v6.1.1 · Estilo JW Library · Firebase · Notificaciones push.</p>
+    </footer>
+  </div>
+
+  <script src="firebase-config.js"></script>
+  <script src="app.js"></script>
+</body>
+</html>
+
+* {
+  box-sizing: border-box;
+  margin: 0;
+  padding: 0;
+  font-family: system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+}
+
+body {
+  background: #f2f2f6;
+  color: #222;
+  display: flex;
+  justify-content: center;
+  padding: 16px;
+}
+
+.app-container {
+  max-width: 1000px;
+  width: 100%;
+}
+
+.app-header {
+  text-align: center;
+  margin-bottom: 16px;
+}
+
+.app-header h1 {
+  font-size: 1.9rem;
+  margin-bottom: 4px;
+  color: #4c2c8a;
+}
+
+.subtitle {
+  font-size: 0.9rem;
+  opacity: 0.7;
+}
+
+.app-footer {
+  text-align: center;
+  font-size: 0.8rem;
+  margin-top: 16px;
+  opacity: 0.7;
+}
+
+/* Cards */
+.card {
+  background: #ffffff;
+  border-radius: 14px;
+  padding: 16px 18px;
+  box-shadow: 0 4px 12px rgba(0,0,0,0.08);
+}
+
+.card-login {
+  max-width: 420px;
+  margin: 0 auto;
+}
+
+.card-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  margin-bottom: 12px;
+}
+
+.card-body {
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+}
+
+/* Tabs */
+.tabs {
+  display: flex;
+  gap: 6px;
+  margin-bottom: 8px;
+  flex-wrap: wrap;
+}
+
+.tab-button {
+  border-radius: 999px;
+  border: none;
+  padding: 6px 14px;
+  font-size: 0.85rem;
+  cursor: pointer;
+  background: #e0ddf0;
+  color: #4c2c8a;
+  transition: background 0.2s, transform 0.1s;
+}
+
+.tab-button.active {
+  background: #6a4baf;
+  color: #fff;
+}
+
+.tab-panel {
+  margin-top: 4px;
+}
+
+.hidden {
+  display: none;
+}
+
+/* Text */
+h2 {
+  font-size: 1.35rem;
+}
+
+h3 {
+  font-size: 1.05rem;
+  margin-bottom: 4px;
+  color: #4c2c8a;
+}
+
+p {
+  margin-bottom: 8px;
+}
+
+.hint {
+  font-size: 0.85rem;
+  opacity: 0.8;
+  margin-bottom: 8px;
+}
+
+.info-box {
+  margin-top: 12px;
+  padding: 10px;
+  border-radius: 10px;
+  background: #f5f1ff;
+  font-size: 0.85rem;
+  border: 1px solid #e0ddf0;
+}
+
+.error-message {
+  color: #b00020;
+  font-size: 0.85rem;
+  margin-top: 6px;
+}
+
+.success-message {
+  color: #006400;
+  font-size: 0.85rem;
+  margin-top: 6px;
+}
+
+/* Inputs & buttons */
+label {
+  display: block;
+  font-size: 0.9rem;
+  margin-bottom: 4px;
+}
+
+input, select {
+  width: 100%;
+  padding: 8px;
+  margin-bottom: 8px;
+  border-radius: 10px;
+  border: 1px solid #ccc;
+  font-size: 0.95rem;
+}
+
+input:focus, select:focus {
+  outline: 2px solid #6a4baf55;
+  border-color: #6a4baf;
+}
+
+button {
+  padding: 8px 14px;
+  border-radius: 999px;
+  border: none;
+  cursor: pointer;
+  font-size: 0.9rem;
+  margin-top: 4px;
+  transition: transform 0.1s, box-shadow 0.1s, background 0.2s;
+}
+
+button:hover {
+  box-shadow: 0 2px 6px rgba(0,0,0,0.18);
+}
+
+button:active {
+  transform: scale(0.97);
+}
+
+.btn-primary {
+  background: #6a4baf;
+  color: #fff;
+}
+
+button.secondary {
+  background: #e0ddf0;
+  color: #4c2c8a;
+}
+
+button.small {
+  font-size: 0.8rem;
+  padding: 6px 12px;
+}
+
+.field-group {
+  flex: 1;
+}
+
+/* Tables */
+table {
+  width: 100%;
+  border-collapse: collapse;
+  margin-bottom: 8px;
+}
+
+th, td {
+  padding: 6px;
+  text-align: left;
+  border-bottom: 1px solid #eee;
+  font-size: 0.9rem;
+}
+
+th {
+  font-weight: 600;
+  color: #4c2c8a;
+}
+
+.form-inline {
+  display: flex;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.form-inline input,
+.form-inline select {
+  flex: 1;
+  margin-bottom: 0;
+}
+
+.mt-1 {
+  margin-top: 8px;
+}
+
+/* Calendar & lists */
+#calendar-table-container,
+#user-assignments,
+#disponibilidad-resumen,
+#reemplazos-lista,
+#user-indispo-list {
+  font-size: 0.9rem;
+}
+
+.calendar-day {
+  border-bottom: 1px solid #eee;
+  padding: 6px 0;
+}
+
+.calendar-day strong {
+  display: inline-block;
+  min-width: 160px;
+  color: #4c2c8a;
+}
+
+.assignment-row {
+  margin-left: 14px;
+}
